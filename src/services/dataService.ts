@@ -111,6 +111,19 @@ function uid(prefix: string): string {
  */
 const SANDBOX_STORAGE_KEY = 'kkhm_ams_sandbox_store_v1';
 
+/** Readable message for duplicate-key errors from PostgREST (code 23505). */
+function friendlyInsertError(err: { message: string; code?: string; details?: string | null }, kind: 'login' | 'student' | 'mentor'): Error {
+  const text = `${err.message} ${err.details || ''}`.toLowerCase();
+  if (err.code === '23505' || text.includes('duplicate key')) {
+    if (text.includes('admission_number')) return new Error('ഈ അഡ്മിഷൻ നമ്പർ ഉള്ള മറ്റൊരു വിദ്യാർത്ഥി നിലവിലുണ്ട്. (Admission number already exists.)');
+    if (text.includes('employee_code')) return new Error('ഈ എംപ്ലോയീ കോഡ് ഉള്ള മറ്റൊരു മെന്റർ നിലവിലുണ്ട്. (Employee code already exists.)');
+    if (text.includes('email')) return new Error('ഈ ഇമെയിൽ മറ്റൊരു അക്കൗണ്ടിൽ ഉപയോഗത്തിലുണ്ട്. (Email already in use.)');
+    if (text.includes('username')) return new Error('ഈ യൂസർനെയിം മറ്റൊരു അക്കൗണ്ടിൽ ഉപയോഗത്തിലുണ്ട്. (Username already in use.)');
+    return new Error(kind === 'login' ? 'Username or email is already in use.' : 'This record already exists.');
+  }
+  return new Error(err.message);
+}
+
 class DataService {
   private sandboxDb: DatabaseSnapshot | null = null;
   private lastSupabaseSnapshot: DatabaseSnapshot | null = null;
@@ -675,7 +688,7 @@ class DataService {
         })
         .select('id')
         .single();
-      if (pErr) throw new Error(pErr.message);
+      if (pErr) throw friendlyInsertError(pErr, 'login');
       const { data: stu, error: sErr } = await sb
         .from('students')
         .insert({
@@ -698,7 +711,11 @@ class DataService {
         })
         .select()
         .single();
-      if (sErr) throw new Error(sErr.message);
+      if (sErr) {
+        // undo the login created above, so a failed add never leaves a blocking account behind
+        await sb.from('profiles').delete().eq('id', prof.id);
+        throw friendlyInsertError(sErr, 'student');
+      }
       await sb.from('student_academic_enrollments').insert({
         student_id: stu.id,
         academic_year_id: payload.academic_year_id,
@@ -1083,7 +1100,7 @@ class DataService {
         })
         .select('id')
         .single();
-      if (pErr) throw new Error(pErr.message);
+      if (pErr) throw friendlyInsertError(pErr, 'login');
       const { data: m, error: mErr } = await sb
         .from('mentors')
         .insert({
@@ -1094,7 +1111,10 @@ class DataService {
         })
         .select()
         .single();
-      if (mErr) throw new Error(mErr.message);
+      if (mErr) {
+        await sb.from('profiles').delete().eq('id', prof.id);
+        throw friendlyInsertError(mErr, 'mentor');
+      }
       await this.logSupabaseAudit(actor, 'MENTOR_CREATED', 'mentor', m.id, {
         employee_code: payload.employee_code.trim(),
         username: payload.username.trim(),
