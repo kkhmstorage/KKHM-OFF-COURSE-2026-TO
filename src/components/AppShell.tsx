@@ -138,7 +138,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* Sidebar brand */}
       <div className="h-16 px-4 flex items-center justify-between gap-2 border-b border-slate-200 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <CollegeEmblem size="sm" logoUrl={db?.app_settings.logo_url} />
+          <CollegeEmblem size="sm" logoUrl={db?.app_settings.logo_url || undefined} />
           {!sidebarCollapsed && (
             <div className="min-w-0">
               <div className="text-sm font-bold text-slate-900 truncate leading-tight">{(db?.app_settings.institution_short_name || 'Off-Course') + ' AMS'}</div>

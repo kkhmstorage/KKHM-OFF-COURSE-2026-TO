@@ -43,7 +43,7 @@ export const LoginPage: React.FC = () => {
       <header className="w-full border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <CollegeEmblem size="sm" logoUrl={db?.app_settings.logo_url} />
+            <CollegeEmblem size="sm" logoUrl={db?.app_settings.logo_url || undefined} />
             <span className="font-semibold text-sm sm:text-base text-slate-900 truncate">
               {institutionName}
             </span>
@@ -57,7 +57,7 @@ export const LoginPage: React.FC = () => {
           {/* Institutional overview column */}
           <section className="lg:col-span-6 rounded-2xl bg-[#1E3A5F] text-white p-8 sm:p-10 flex flex-col justify-between">
             <div>
-              <CollegeEmblem size="lg" logoUrl={db?.app_settings.logo_url} />
+              <CollegeEmblem size="lg" logoUrl={db?.app_settings.logo_url || undefined} />
               <p className="mt-6 text-xs font-medium tracking-wide text-teal-200">
                 {institutionName}
               </p>
