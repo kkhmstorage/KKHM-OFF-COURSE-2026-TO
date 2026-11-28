@@ -135,7 +135,7 @@ export interface AppSettings {
   id: 1;
   institution_name: string;
   application_name: string;
-  logo_url?: string;
+  logo_url?: string | null;
   timezone: string;
   default_language: 'en' | 'ml';
   selected_academic_year_id: string;

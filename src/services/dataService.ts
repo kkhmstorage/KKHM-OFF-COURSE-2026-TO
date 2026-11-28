@@ -159,6 +159,24 @@ class DataService {
     }
   }
 
+  /** Throw a readable error when a database write failed (instead of silently continuing). */
+  private check<T extends { error: { message: string; code?: string; details?: string | null } | null }>(res: T, what: string): T {
+    if (res.error) {
+      const e = friendlyInsertError(res.error, 'student');
+      throw new Error(`${what}: ${e.message}`);
+    }
+    return res;
+  }
+
+  /** Like check(), and also require that the write actually changed a row. */
+  private checkRow<T extends { error: { message: string; code?: string; details?: string | null } | null; data: unknown }>(res: T, what: string): T {
+    this.check(res, what);
+    if (!Array.isArray(res.data) || res.data.length === 0) {
+      throw new Error(`${what}: മാറ്റം സേവ് ആയില്ല — രേഖ കണ്ടെത്തിയില്ല അല്ലെങ്കിൽ അനുമതിയില്ല. (Not saved: record not found or not permitted.)`);
+    }
+    return res;
+  }
+
   public isProductionSupabase(): boolean {
     return isSupabaseConfigured();
   }
@@ -232,13 +250,16 @@ class DataService {
           fetchAllRows(() => sb.from('student_offcourse_selections').select('*').order('created_at', { ascending: false }).order('id', { ascending: true }) as unknown as AnyQuery, true),
         ]);
 
-        const err =
-          profiles.error ||
-          academic_years.error ||
-          app_settings.error ||
-          report_submissions.error;
-        if (err) {
-          throw new Error(`Database error: ${err.message}`);
+        const required = {
+          profiles, students, mentors, academic_years, app_settings, academic_year_settings,
+          student_academic_enrollments, mentor_assignments, semesters, subjects, semester_subjects,
+          student_subject_selections, timetable_templates, timetable_slots, student_timetable_assignments,
+          timetable_overrides, academic_calendar_exceptions, report_submissions, period_activity_entries,
+          report_review_history, notifications,
+        };
+        for (const [table, res] of Object.entries(required)) {
+          const e = (res as { error?: { message: string } | null }).error;
+          if (e) throw new Error(`Database error (${table}): ${e.message}`);
         }
 
         const fallbackSettings: AppSettings = app_settings.data || {
@@ -523,7 +544,7 @@ class DataService {
         .select()
         .single();
       if (error) throw new Error(error.message);
-      await sb.from('academic_year_settings').insert({
+      this.check(await sb.from('academic_year_settings').insert({
         academic_year_id: data.id,
         working_days: workingDays,
         period_count: periodCount,
@@ -531,7 +552,7 @@ class DataService {
         entry_mode: payload.entry_mode || 'daily',
         approval_mode: payload.approval_mode || 'daily',
         default_period_timings: timings,
-      });
+      }), 'Academic year settings');
       await this.logSupabaseAudit(actor, 'ACADEMIC_YEAR_CREATED', 'academic_year', data.id, {
         name: data.name,
       });
@@ -606,13 +627,13 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      await sb.from('calendar_exceptions').delete().eq('academic_year_id', yearId);
-      await sb.from('timetable_templates').delete().eq('academic_year_id', yearId);
-      await sb.from('student_subject_selections').delete().eq('academic_year_id', yearId);
-      await sb.from('student_mentor_assignments').delete().eq('academic_year_id', yearId);
-      await sb.from('report_submissions').delete().eq('academic_year_id', yearId);
-      await sb.from('student_academic_enrollments').delete().eq('academic_year_id', yearId);
-      await sb.from('academic_year_settings').delete().eq('academic_year_id', yearId);
+      this.check(await sb.from('academic_calendar_exceptions').delete().eq('academic_year_id', yearId), 'Calendar exceptions');
+      this.check(await sb.from('timetable_templates').delete().eq('academic_year_id', yearId), 'Timetables');
+      this.check(await sb.from('student_subject_selections').delete().eq('academic_year_id', yearId), 'Subject selections');
+      this.check(await sb.from('mentor_assignments').delete().eq('academic_year_id', yearId), 'Mentor assignments');
+      this.check(await sb.from('report_submissions').delete().eq('academic_year_id', yearId), 'Reports');
+      this.check(await sb.from('student_academic_enrollments').delete().eq('academic_year_id', yearId), 'Enrollments');
+      this.check(await sb.from('academic_year_settings').delete().eq('academic_year_id', yearId), 'Year settings');
       const { error } = await sb.from('academic_years').delete().eq('id', yearId);
       if (error) throw new Error(error.message);
       await this.logSupabaseAudit(actor, 'ACADEMIC_YEAR_DELETED', 'academic_year', yearId, {});
@@ -716,13 +737,13 @@ class DataService {
         await sb.from('profiles').delete().eq('id', prof.id);
         throw friendlyInsertError(sErr, 'student');
       }
-      await sb.from('student_academic_enrollments').insert({
+      this.check(await sb.from('student_academic_enrollments').insert({
         student_id: stu.id,
         academic_year_id: payload.academic_year_id,
         class_batch: payload.batch_name.trim(),
         status: 'active',
         enrolled_at: getTodayIST(),
-      });
+      }), 'Enrollment');
       await this.logSupabaseAudit(actor, 'STUDENT_CREATED', 'student', stu.id, {
         admission_number: payload.admission_number.trim(),
         username: payload.username.trim(),
@@ -818,6 +839,8 @@ class DataService {
       username: string;
       new_password?: string;
       is_active: boolean;
+      /** year whose enrollment row holds the class/batch shown in the list */
+      academic_year_id?: string;
       // CIC Academic Details
       cic_ad_no?: string;
       clg_ad_no?: string;
@@ -839,7 +862,7 @@ class DataService {
       const sb = getSupabaseClient()!;
       const { data: stu } = await sb.from('students').select('*').eq('id', studentId).single();
       if (!stu) throw new Error('Student not found.');
-      const { error: sErr } = await sb
+      const { data: updatedStu, error: sErr } = await sb
         .from('students')
         .update({
           admission_number: payload.admission_number.trim(),
@@ -858,10 +881,24 @@ class DataService {
           whatsapp_number: payload.whatsapp_number !== undefined ? payload.whatsapp_number.trim() || null : undefined,
           reference_notes: payload.reference_notes !== undefined ? payload.reference_notes.trim() || null : undefined,
         })
-        .eq('id', studentId);
-      if (sErr) throw new Error(sErr.message);
+        .eq('id', studentId)
+        .select('id');
+      if (sErr) throw friendlyInsertError(sErr, 'student');
+      if (!updatedStu?.length) throw new Error('വിദ്യാർത്ഥിയുടെ മാറ്റം സേവ് ആയില്ല. (Student record not saved.)');
 
-      const { error: pErr } = await sb
+      // The list shows the class/batch of the year's enrollment, so keep it in step
+      if (payload.academic_year_id) {
+        this.check(
+          await sb
+            .from('student_academic_enrollments')
+            .update({ class_batch: payload.batch_name.trim() })
+            .eq('student_id', studentId)
+            .eq('academic_year_id', payload.academic_year_id),
+          'Class / Batch'
+        );
+      }
+
+      const { data: updatedProf, error: pErr } = await sb
         .from('profiles')
         .update({
           full_name: payload.full_name.trim(),
@@ -869,8 +906,10 @@ class DataService {
           phone: payload.phone?.trim() || null,
           is_active: payload.is_active,
         })
-        .eq('id', stu.profile_id);
-      if (pErr) throw new Error(pErr.message);
+        .eq('id', stu.profile_id)
+        .select('id');
+      if (pErr) throw friendlyInsertError(pErr, 'login');
+      if (!updatedProf?.length) throw new Error('ലോഗിൻ വിവരങ്ങളുടെ മാറ്റം സേവ് ആയില്ല. (Profile not saved.)');
 
       const { error: credErr } = await sb.rpc('admin_update_credentials', {
         p_target_profile_id: stu.profile_id,
@@ -913,6 +952,11 @@ class DataService {
     const now = new Date().toISOString();
     stu.admission_number = payload.admission_number.trim();
     stu.batch_name = payload.batch_name.trim();
+    if (payload.academic_year_id) {
+      db.student_academic_enrollments
+        .filter((e) => e.student_id === studentId && e.academic_year_id === payload.academic_year_id)
+        .forEach((e) => (e.class_batch = payload.batch_name.trim()));
+    }
     if (payload.cic_ad_no !== undefined) stu.cic_ad_no = payload.cic_ad_no.trim();
     if (payload.clg_ad_no !== undefined) stu.clg_ad_no = payload.clg_ad_no.trim();
     if (payload.academic_year_text !== undefined) stu.academic_year_text = payload.academic_year_text.trim();
@@ -964,7 +1008,7 @@ class DataService {
       if (sErr) throw new Error(sErr.message);
 
       if (stu.profile_id) {
-        await sb.from('profiles').delete().eq('id', stu.profile_id);
+        this.check(await sb.from('profiles').delete().eq('id', stu.profile_id), 'Student login');
       }
 
       await this.logSupabaseAudit(actor, 'STUDENT_DELETED', 'student', studentId, {
@@ -1191,15 +1235,15 @@ class DataService {
       const sb = getSupabaseClient()!;
       const { data: m } = await sb.from('mentors').select('*').eq('id', mentorId).single();
       if (!m) throw new Error('Mentor not found.');
-      await sb
+      this.checkRow(await sb
         .from('mentors')
         .update({
           employee_code: payload.employee_code.trim(),
           designation: payload.designation.trim(),
           department: payload.department?.trim() || null,
         })
-        .eq('id', mentorId);
-      await sb
+        .eq('id', mentorId).select('id'), 'Mentor');
+      this.checkRow(await sb
         .from('profiles')
         .update({
           full_name: payload.full_name.trim(),
@@ -1207,7 +1251,7 @@ class DataService {
           phone: payload.phone?.trim() || null,
           is_active: payload.is_active,
         })
-        .eq('id', m.profile_id);
+        .eq('id', m.profile_id).select('id'), 'Mentor profile');
       const { error: credErr } = await sb.rpc('admin_update_credentials', {
         p_target_profile_id: m.profile_id,
         p_new_username: payload.username.trim(),
@@ -1271,12 +1315,12 @@ class DataService {
         .maybeSingle();
       if (!mentor) throw new Error('Mentor not found.');
 
-      await sb.from('mentor_assignments').delete().eq('mentor_id', mentorId);
+      this.check(await sb.from('mentor_assignments').delete().eq('mentor_id', mentorId), 'Mentor assignments');
       const { error: mErr } = await sb.from('mentors').delete().eq('id', mentorId);
       if (mErr) throw new Error(mErr.message);
 
       if (mentor.profile_id) {
-        await sb.from('profiles').delete().eq('id', mentor.profile_id);
+        this.check(await sb.from('profiles').delete().eq('id', mentor.profile_id), 'Mentor login');
       }
       await this.logSupabaseAudit(actor, 'MENTOR_DELETED', 'mentor', mentorId, {
         employee_code: mentor.employee_code,
@@ -1327,7 +1371,7 @@ class DataService {
       });
       if (error) throw new Error(error.message);
       if (typeof isActive === 'boolean') {
-        await sb.from('profiles').update({ is_active: isActive }).eq('id', targetProfileId);
+        this.checkRow(await sb.from('profiles').update({ is_active: isActive }).eq('id', targetProfileId).select('id'), 'Account status');
       }
       return;
     }
@@ -1378,12 +1422,12 @@ class DataService {
       const sb = getSupabaseClient()!;
       for (const sid of payload.student_ids) {
         // Archive previous active assignment for this student in this year (never delete history!)
-        await sb
+        this.check(await sb
           .from('mentor_assignments')
           .update({ is_active: false, ended_date: payload.assigned_date })
           .eq('student_id', sid)
           .eq('academic_year_id', payload.academic_year_id)
-          .eq('is_active', true);
+          .eq('is_active', true), 'Previous mentor assignment');
 
         const { error } = await sb.from('mentor_assignments').insert({
           student_id: sid,
@@ -1548,12 +1592,12 @@ class DataService {
         .eq('semester_id', semesterId);
       if (linkedTpls && linkedTpls.length > 0) {
         for (const tpl of linkedTpls) {
-          await sb
+          this.check(await sb
             .from('timetable_templates')
             .update({
               description: encodeTemplateStageInDescription(tpl.description, academic_stage),
             })
-            .eq('id', tpl.id);
+            .eq('id', tpl.id), 'Timetable stage');
         }
       }
       return;
@@ -1612,8 +1656,8 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      await sb.from('semester_subjects').delete().eq('semester_id', semesterId);
-      await sb.from('student_subject_selections').delete().eq('semester_id', semesterId);
+      this.check(await sb.from('semester_subjects').delete().eq('semester_id', semesterId), 'Semester subjects');
+      this.check(await sb.from('student_subject_selections').delete().eq('semester_id', semesterId), 'Subject selections');
       const { error } = await sb.from('semesters').delete().eq('id', semesterId);
       if (error) throw new Error(error.message);
       await this.logSupabaseAudit(actor, 'SEMESTER_DELETED', 'semester', semesterId, {});
@@ -1668,8 +1712,8 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      await sb.from('semester_subjects').delete().eq('subject_id', subjectId);
-      await sb.from('student_subject_selections').delete().eq('subject_id', subjectId);
+      this.check(await sb.from('semester_subjects').delete().eq('subject_id', subjectId), 'Semester subjects');
+      this.check(await sb.from('student_subject_selections').delete().eq('subject_id', subjectId), 'Subject selections');
       const { error } = await sb.from('subjects').delete().eq('id', subjectId);
       if (error) throw new Error(error.message);
       await this.logSupabaseAudit(actor, 'SUBJECT_DELETED', 'subject', subjectId, {});
@@ -1698,15 +1742,15 @@ class DataService {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
       if (include) {
-        await sb
+        this.check(await sb
           .from('semester_subjects')
-          .upsert({ semester_id: semesterId, subject_id: subjectId }, { onConflict: 'semester_id,subject_id' });
+          .upsert({ semester_id: semesterId, subject_id: subjectId }, { onConflict: 'semester_id,subject_id' }), 'Semester subject');
       } else {
-        await sb
+        this.check(await sb
           .from('semester_subjects')
           .delete()
           .eq('semester_id', semesterId)
-          .eq('subject_id', subjectId);
+          .eq('subject_id', subjectId), 'Semester subject');
       }
       return;
     }
@@ -1911,14 +1955,14 @@ class DataService {
           .select('revision,name')
           .eq('id', templateId)
           .single();
-        await sb
+        this.checkRow(await sb
           .from('timetable_templates')
           .update({
             is_published: true,
             revision: (tpl?.revision || 1) + 1,
             published_at: now,
           })
-          .eq('id', templateId);
+          .eq('id', templateId).select('id'), 'Timetable publish');
         await this.logSupabaseAudit(actor, 'TIMETABLE_PUBLISHED', 'timetable_template', templateId, {
           name: tpl?.name,
         });
@@ -1955,8 +1999,8 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      await sb.from('timetable_slots').delete().eq('template_id', templateId);
-      await sb.from('student_timetable_assignments').delete().eq('template_id', templateId);
+      this.check(await sb.from('timetable_slots').delete().eq('template_id', templateId), 'Timetable slots');
+      this.check(await sb.from('student_timetable_assignments').delete().eq('template_id', templateId), 'Timetable assignments');
       const { error } = await sb.from('timetable_templates').delete().eq('id', templateId);
       if (error) throw new Error(error.message);
       await this.logSupabaseAudit(actor, 'TIMETABLE_DELETED', 'timetable_template', templateId, {});
@@ -1989,12 +2033,12 @@ class DataService {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
       for (const sid of payload.student_ids) {
-        await sb
+        this.check(await sb
           .from('student_timetable_assignments')
           .update({ is_active: false })
           .eq('student_id', sid)
           .eq('academic_year_id', payload.academic_year_id)
-          .eq('is_active', true);
+          .eq('is_active', true), 'Previous timetable assignment');
 
         const { error } = await sb.from('student_timetable_assignments').insert({
           student_id: sid,
@@ -2596,8 +2640,12 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      const { error } = await sb.from('app_settings').update(updates).eq('id', 1);
+      const { data: saved, error } = await sb.from('app_settings').update(updates).eq('id', 1).select('id');
       if (error) throw new Error(error.message);
+      if (!saved?.length) {
+        // first save on a fresh install: create the settings row
+        this.check(await sb.from('app_settings').insert({ id: 1, ...updates }), 'Settings');
+      }
       await this.logSupabaseAudit(actor, 'SETTINGS_UPDATED', 'app_settings', '1', updates);
       return;
     }
@@ -2626,11 +2674,19 @@ class DataService {
     this.assertAdmin(actor);
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
-      const { error } = await sb
+      const { data: saved, error } = await sb
         .from('academic_year_settings')
         .update(updates)
-        .eq('academic_year_id', academicYearId);
+        .eq('academic_year_id', academicYearId)
+        .select('id');
       if (error) throw new Error(error.message);
+      if (!saved?.length) {
+        // this year had no settings row yet: create it so the change is kept
+        this.check(
+          await sb.from('academic_year_settings').insert({ academic_year_id: academicYearId, ...updates }),
+          'Academic year settings'
+        );
+      }
       if (updates.entry_mode) {
         await this.logSupabaseAudit(actor, 'ENTRY_MODE_CHANGED', 'academic_year_settings', academicYearId, {
           entry_mode: updates.entry_mode,
@@ -2726,9 +2782,9 @@ class DataService {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseClient()!;
       if (notificationId) {
-        await sb.from('notifications').update({ is_read: true }).eq('id', notificationId);
+        this.check(await sb.from('notifications').update({ is_read: true }).eq('id', notificationId), 'Notification');
       } else {
-        await sb.from('notifications').update({ is_read: true }).eq('recipient_profile_id', profileId);
+        this.check(await sb.from('notifications').update({ is_read: true }).eq('recipient_profile_id', profileId), 'Notifications');
       }
       return;
     }

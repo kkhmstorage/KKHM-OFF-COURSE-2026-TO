@@ -160,8 +160,10 @@ export function hydrateTimetableSlot(raw: TimetableSlot): TimetableSlot {
     }
   }
 
-  const hasNativeBoolean = typeof raw.is_off_course === 'boolean';
-  const hasNativeStudents = Array.isArray(raw.off_course_student_ids);
+  // When the marker is present it holds the real setting; the columns may only hold
+  // their defaults (false / empty) because they were added after the marker was written.
+  const hasNativeBoolean = typeof raw.is_off_course === 'boolean' && !match;
+  const hasNativeStudents = Array.isArray(raw.off_course_student_ids) && !match;
 
   const offCourseStudentIds = hasNativeStudents
     ? raw.off_course_student_ids!
