@@ -112,7 +112,7 @@ export const AdminSettingsModule: React.FC = () => {
         institution_address: institutionAddress.trim() || null,
         cic_college_code: cicCode.trim() || null,
         application_name: applicationName.trim(),
-        logo_url: logoUrl.trim() || undefined,
+        logo_url: logoUrl.trim() || null,
         timezone,
         default_language: defaultLanguage,
         in_app_notifications_enabled: inAppNotifs,

@@ -274,6 +274,7 @@ export const StudentsModule: React.FC = () => {
           username: finalUsername,
           new_password: password || undefined,
           is_active: isActive,
+          academic_year_id: activeYear.id,
           cic_ad_no: cicAdNo,
           clg_ad_no: finalAdmissionNo,
           academic_year_text: academicYearText,
