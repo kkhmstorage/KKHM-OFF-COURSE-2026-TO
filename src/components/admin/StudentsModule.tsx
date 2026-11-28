@@ -258,7 +258,8 @@ export const StudentsModule: React.FC = () => {
     e.preventDefault();
     setFormError(null);
     setSaving(true);
-    const finalAdmissionNo = clgAdNo.trim() || admissionNumber.trim();
+    // the visible Admission No. box is the source of truth (the hidden college ad. no. follows it)
+    const finalAdmissionNo = admissionNumber.trim() || clgAdNo.trim();
     const finalUsername = username.trim() || finalAdmissionNo.toLowerCase().replace(/[^a-z0-9]/g, '');
     const finalEmail = email.trim() || `${finalUsername}@kkhmcollege.edu.in`;
 
@@ -762,7 +763,7 @@ export const StudentsModule: React.FC = () => {
                   value={admissionNumber}
                   onChange={(e) => {
                     setAdmissionNumber(e.target.value);
-                    if (!clgAdNo) setClgAdNo(e.target.value);
+                    setClgAdNo(e.target.value);
                   }}
                   placeholder="e.g. KKHM2605"
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-semibold focus:border-[#1E3A5F] focus:outline-none"
