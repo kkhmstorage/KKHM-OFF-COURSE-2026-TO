@@ -1,4 +1,4 @@
-import React, { Component, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, Suspense, lazy, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { exitNativeAndroidApp, registerAndroidBackButton } from './lib/capacitorBridge';
@@ -8,42 +8,48 @@ import { AppShell } from './components/AppShell';
 import { CollegeEmblem, ConfirmDialog, Modal, ToastContainer } from './components/ui/CommonUI';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
+// Screens are loaded only when first opened, so the login page and first
+// screen appear quickly instead of waiting for the whole app to download.
+const lazyNamed = <T extends Record<string, React.ComponentType<any>>, K extends keyof T>(
+  loader: () => Promise<T>,
+  name: K
+) => lazy(() => loader().then((m) => ({ default: m[name] as React.ComponentType<any> })));
+
 // Admin modules
-import { AdminDashboard } from './components/admin/AdminDashboard';
-import { AcademicYearsModule } from './components/admin/AcademicYearsModule';
-import { StudentsModule } from './components/admin/StudentsModule';
-import { MentorsModule, MentorAssignmentsModule } from './components/admin/MentorsModule';
-import { SemestersSubjectsModule } from './components/admin/SemestersSubjectsModule';
-import { TimetableModule } from './components/admin/TimetableModule';
-import { AcademicCalendarModule } from './components/admin/AcademicCalendarModule';
-import { AdminReportsModule } from './components/admin/AdminReportsModule';
-import { AdminSettingsModule } from './components/admin/AdminSettingsModule';
-import { AuditLogsModule } from './components/admin/AuditLogsModule';
-import { OffCourseModule } from './components/admin/OffCourseModule';
-import { PasswordsModule } from './components/admin/PasswordsModule';
-import { MyOffCourseView } from './components/student/MyOffCourseView';
+const AdminDashboard = lazyNamed(() => import('./components/admin/AdminDashboard'), 'AdminDashboard');
+const AcademicYearsModule = lazyNamed(() => import('./components/admin/AcademicYearsModule'), 'AcademicYearsModule');
+const StudentsModule = lazyNamed(() => import('./components/admin/StudentsModule'), 'StudentsModule');
+const MentorsModule = lazyNamed(() => import('./components/admin/MentorsModule'), 'MentorsModule');
+const MentorAssignmentsModule = lazyNamed(() => import('./components/admin/MentorsModule'), 'MentorAssignmentsModule');
+const SemestersSubjectsModule = lazyNamed(() => import('./components/admin/SemestersSubjectsModule'), 'SemestersSubjectsModule');
+const TimetableModule = lazyNamed(() => import('./components/admin/TimetableModule'), 'TimetableModule');
+const AcademicCalendarModule = lazyNamed(() => import('./components/admin/AcademicCalendarModule'), 'AcademicCalendarModule');
+const AdminReportsModule = lazyNamed(() => import('./components/admin/AdminReportsModule'), 'AdminReportsModule');
+const AdminSettingsModule = lazyNamed(() => import('./components/admin/AdminSettingsModule'), 'AdminSettingsModule');
+const AuditLogsModule = lazyNamed(() => import('./components/admin/AuditLogsModule'), 'AuditLogsModule');
+const OffCourseModule = lazyNamed(() => import('./components/admin/OffCourseModule'), 'OffCourseModule');
+const PasswordsModule = lazyNamed(() => import('./components/admin/PasswordsModule'), 'PasswordsModule');
+const MyOffCourseView = lazyNamed(() => import('./components/student/MyOffCourseView'), 'MyOffCourseView');
 
 // Mentor modules
-import {
-  MentorDashboard,
-  MentorStudentsView,
-  MentorReviewModule,
-} from './components/mentor/MentorPortal';
+const MentorDashboard = lazyNamed(() => import('./components/mentor/MentorPortal'), 'MentorDashboard');
+const MentorStudentsView = lazyNamed(() => import('./components/mentor/MentorPortal'), 'MentorStudentsView');
+const MentorReviewModule = lazyNamed(() => import('./components/mentor/MentorPortal'), 'MentorReviewModule');
 
 // Student modules
-import {
-  StudentDashboard,
-  StudentTimetableView,
-  StudentActivityReporting,
-  StudentMyReportsView,
-  StudentAcademicHistoryView,
-} from './components/student/StudentPortal';
+const StudentDashboard = lazyNamed(() => import('./components/student/StudentPortal'), 'StudentDashboard');
+const StudentTimetableView = lazyNamed(() => import('./components/student/StudentPortal'), 'StudentTimetableView');
+const StudentActivityReporting = lazyNamed(() => import('./components/student/StudentPortal'), 'StudentActivityReporting');
+const StudentMyReportsView = lazyNamed(() => import('./components/student/StudentPortal'), 'StudentMyReportsView');
+const StudentAcademicHistoryView = lazyNamed(() => import('./components/student/StudentPortal'), 'StudentAcademicHistoryView');
 
 // Shared modules
-import {
-  NotificationsModule,
-  UserProfileModule,
-} from './components/shared/NotificationsAndProfile';
+const NotificationsModule = lazyNamed(() => import('./components/shared/NotificationsAndProfile'), 'NotificationsModule');
+const UserProfileModule = lazyNamed(() => import('./components/shared/NotificationsAndProfile'), 'UserProfileModule');
+
+const ScreenLoading: React.FC = () => (
+  <div className="flex items-center justify-center py-16 text-xs text-slate-500">Loading...</div>
+);
 
 const FirstLoginAdminCredentialModal: React.FC = () => {
   const {
@@ -310,7 +316,8 @@ const AppRouter: React.FC = () => {
     }
   };
 
-  if (!db) {
+  // The login page does not need institution data, so show it immediately.
+  if (!db && session) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
         <CollegeEmblem size="lg" />
@@ -327,7 +334,9 @@ const AppRouter: React.FC = () => {
       {!session ? (
         <LoginPage />
       ) : (
-        <AppShell>{renderRoleView()}</AppShell>
+        <AppShell>
+          <Suspense fallback={<ScreenLoading />}>{renderRoleView()}</Suspense>
+        </AppShell>
       )}
       <FirstLoginAdminCredentialModal />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

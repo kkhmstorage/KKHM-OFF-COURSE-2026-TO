@@ -126,6 +126,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     // Restore remembered session if present (sandbox or supabase token)
+    let restored = false;
     try {
       const saved = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
       if (saved) {
@@ -135,10 +136,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSupabaseSessionToken(parsed.token);
           }
           setSession(parsed);
+          restored = true;
         }
       }
     } catch {
       // Ignore malformed storage
+    }
+    // On the live database nothing is readable before sign-in, so don't make the
+    // login page wait for a full download; data is loaded right after login.
+    if (dataService.isProductionSupabase() && !restored) {
+      setLoading(false);
+      return;
     }
     void refresh();
   }, [refresh]);
